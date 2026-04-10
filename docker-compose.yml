@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: harborline
+      POSTGRES_PASSWORD: harborline
+      POSTGRES_DB: harborline
+    volumes:
+      - harborline_pg:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U harborline -d harborline"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      HARBORLINE_DATABASE_URL: postgresql+psycopg://harborline:harborline@postgres:5432/harborline
+      HARBORLINE_REDIS_URL: redis://redis:6379/0
+      HARBORLINE_STORAGE_DIR: /var/lib/harborline
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             python -m harborline.scripts.seed --if-empty &&
+             uvicorn harborline.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    volumes:
+      - harborline_storage:/var/lib/harborline
+
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      HARBORLINE_DATABASE_URL: postgresql+psycopg://harborline:harborline@postgres:5432/harborline
+      HARBORLINE_REDIS_URL: redis://redis:6379/0
+      HARBORLINE_STORAGE_DIR: /var/lib/harborline
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: dramatiq harborline.jobs.broker --processes 1 --threads 4
+    volumes:
+      - harborline_storage:/var/lib/harborline
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_APP_NAME: HarborLine
+      HARBORLINE_INTERNAL_API_BASE_URL: http://api:8000/api/v1
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
+
+volumes:
+  harborline_pg:
+  harborline_storage:
